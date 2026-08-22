@@ -71,7 +71,7 @@ footer{padding:35px 22px;text-align:center;color:var(--muted);border-top:1px sol
   <div class="grid" id="products"></div>
   <div class="disclaimer">
 <strong>Disclaimer:</strong> Squishy&Stress is not responsible for squishies that become broken or damaged after delivery or through normal use. If your squishy <strong>arrives broken</strong>, please contact us at <strong>bracko2711@gmail.com</strong> as soon as possible.
-</div>\n<div class="note"><strong>Order note:</strong> Stock is reduced in this browser when the customer clicks the order email button. Please include your full name in the email.<br><br><strong>More stock coming soon!</strong><br>Stock shown is the current stock available. Adding to your cart reserves the quantity in this browser while you shop.</div>
+</div>\n<div class="note"><strong>Order note:</strong> Stock updates for everyone as soon as an order is placed. Please include your full name in the email.<br><br><strong>More stock coming soon!</strong><br>Stock shown is the current stock available. Adding to your cart reserves the quantity in this browser while you shop.</div>
 </section>
 </main>
 
@@ -83,7 +83,7 @@ footer{padding:35px 22px;text-align:center;color:var(--muted);border-top:1px sol
     <div class="items" id="cartItems"></div>
     <div class="total"><div class="total-row"><span>Total</span><span id="total">$0.00</span></div>
       <div class="name-note">Please send your <strong>full name</strong> in the email.</div>
-      <a class="email" id="emailOrder" href="#" onclick="return sendOrder()">Send order to bracko2711@gmail.com</a>
+      <a class="email" id="emailOrder" href="#" onclick="return sendOrder(event)">Send order to bracko2711@gmail.com</a>
       <div class="email-sub">Your email app will open with your cart details already written.</div>
     </div>
   </aside>
@@ -110,36 +110,26 @@ const QUBE_STOCK = 12;
 products.find(p=>p.id==="qubes").stock = QUBE_STOCK;
 
 let cart = JSON.parse(localStorage.getItem("squishyStressCart") || "{}");
+let serverStock = {};
 
 function money(n){return "$"+n.toFixed(2)}
 function qtyInCart(id){return cart[id] || 0}
 
-
-function getInventory(){
-  const saved = JSON.parse(localStorage.getItem("squishyInventory") || "null");
-  if(saved) return saved;
-  const inv = {};
-  products.forEach(p => { if(p.stock !== null) inv[p.id] = p.stock; });
-  localStorage.setItem("squishyInventory", JSON.stringify(inv));
-  return inv;
-}
-function saveInventory(inv){
-  localStorage.setItem("squishyInventory", JSON.stringify(inv));
+async function fetchStock(){
+  try {
+    const res = await fetch("/api/stock");
+    if(res.ok){
+      const data = await res.json();
+      serverStock = data.stock || {};
+    }
+  } catch(err) {
+    // offline / function unreachable: fall back to each product's baseline stock below
+  }
 }
 function getAvailableStock(id){
-  const inv = getInventory();
   const p = products.find(x => x.id === id);
-  return p && p.stock !== null ? (inv[id] ?? p.stock) : null;
-}
-function commitOrderStock(){
-  if(!cart.length) return;
-  const inv = getInventory();
-  cart.forEach(item => {
-    if(inv[item.id] !== undefined){
-      inv[item.id] = Math.max(0, inv[item.id] - item.qty);
-    }
-  });
-  saveInventory(inv);
+  if(!p || p.stock === null) return null;
+  return serverStock[id] ?? p.stock;
 }
 function renderProducts(){
   document.getElementById("products").innerHTML = products.map(p=>{
@@ -175,13 +165,13 @@ function save(){localStorage.setItem("squishyStressCart",JSON.stringify(cart))}
 function addToCart(id){
   const p=products.find(x=>x.id===id);
   if(p.stock===null) return;
-  if(qtyInCart(id)<p.stock){cart[id]=(cart[id]||0)+1;save();render();toggleCart(true)}
+  if(qtyInCart(id)<getAvailableStock(id)){cart[id]=(cart[id]||0)+1;save();render();toggleCart(true)}
 }
 function changeQty(id,delta){
   const p=products.find(x=>x.id===id);
   const next=(cart[id]||0)+delta;
   if(next<=0) delete cart[id];
-  else if(p.stock!==null && next<=p.stock) cart[id]=next;
+  else if(p.stock!==null && next<=getAvailableStock(id)) cart[id]=next;
   save();render();
 }
 function removeItem(id){delete cart[id];save();render()}
@@ -212,23 +202,36 @@ Thanks!`);
   document.getElementById("emailOrder").href=`mailto:bracko2711@gmail.com?subject=${subject}&body=${body}`;
 }
 
-function sendOrder(){
+async function sendOrder(event){
+  if(event) event.preventDefault();
   const ids = Object.keys(cart);
-  if(!ids.length) return true;
+  if(!ids.length) return false;
 
-  const inv = getInventory();
-  ids.forEach(id => {
-    const qty = Number(cart[id] || 0);
-    if(inv[id] !== undefined){
-      inv[id] = Math.max(0, Number(inv[id]) - qty);
+  const mailtoHref = document.getElementById("emailOrder").href;
+  const items = ids.map(id => ({id, qty: Number(cart[id] || 0)}));
+
+  try {
+    const res = await fetch("/api/stock", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({items})
+    });
+    const data = await res.json();
+    if(!res.ok){
+      alert(data.error || "Sorry, one of these items just sold out. Please refresh and try again.");
+      await fetchStock();
+      render();
+      return false;
     }
-  });
-
-  saveInventory(inv);
-  cart = {};
-  save();
-  render();
-  return true;
+    serverStock = data.stock;
+    cart = {};
+    save();
+    render();
+    window.location.href = mailtoHref;
+  } catch(err) {
+    alert("Could not reach the store server to place your order. Please check your connection and try again.");
+  }
+  return false;
 }
 function render(){renderProducts();renderCart()}
 function openCart(){
@@ -245,6 +248,7 @@ function toggleCart(force){
   }
 }
 render();
+fetchStock().then(render);
 </script>
 </body>
 </html>
